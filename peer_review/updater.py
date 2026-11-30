@@ -14,7 +14,12 @@ from .config import ensure_private_dir, redact_secrets, state_lock, write_privat
 from .lineup_store import LineupStore
 from .models import BenchmarkSnapshot, DecisionRecord, Lineup, SeatConfig
 from .notifier import DecisionNotifier
-from .selector import evaluate_selection, match_eligible_candidates, selection_value as calc_sel_value
+from .selector import (
+    evaluate_selection,
+    match_eligible_candidates,
+    resolve_pinned_models,
+    selection_value as calc_sel_value,
+)
 from .smoke_test import SmokeTestResult, run_candidate_smoke_test
 
 
@@ -109,7 +114,12 @@ def run_lineup_update(
         initial_fallbacks_by_creator: dict[str, list[SeatConfig]] = {}
         if active is None and sel.frontier_floor is not None:
             all_elig, _ = match_eligible_candidates(snap, config)
+            pins = resolve_pinned_models(config)
             for cand in all_elig:
+                # A pinned creator may only fall back to another effort of its pinned release.
+                pin = pins.get(cand.variant.creator_slug.lower())
+                if pin is not None and not pin.matches_variant(cand.variant):
+                    continue
                 if (
                     cand.variant.coding_agent_index is not None
                     and cand.variant.cost_per_task_usd is not None
@@ -187,6 +197,7 @@ def run_lineup_update(
                                 smoke_test_passed=True,
                                 smoke_test_detail=smoke.detail,
                                 reason="Initial frontier selection verified by smoke test.",
+                                pinned=prop.pinned,
                             )
                         )
                     elif prop.active_seat is not None:
@@ -213,6 +224,7 @@ def run_lineup_update(
                                 smoke_test_passed=True,
                                 smoke_test_detail=smoke.detail,
                                 reason=prop.reason,
+                                pinned=prop.pinned,
                             )
                         )
                     break
@@ -241,6 +253,7 @@ def run_lineup_update(
                             smoke_test_passed=False,
                             smoke_test_detail=smoke.detail,
                             reason="Smoke test failed; previous active configuration retained.",
+                            pinned=prop.pinned,
                         )
                     )
 

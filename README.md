@@ -46,6 +46,7 @@ Using live **Artificial Analysis Coding Agent Index v2.1** data (66 published co
 - **Naive peak-score lineup** (`Gemini 4 Neon xhigh` + `Claude Fable 5.2 xhigh` + `GPT-6.2 Astra max`): **$27.45 / benchmark task** (or **$56.20** if you pick `max` on Claude!).
 - **`K = 5` Frontier lineup** (`Gemini 4 Neon xhigh` + `Claude Fable 5.2 medium` + `GPT-6.1 Sol max`): **$11.26 / benchmark task** — **59% lower cost (2.4x cheaper)** while keeping all three providers inside the strict 3-point Frontier floor (`50.47`).
 - Both `k_cost_doubling` (default `5.0`) and `quality_buffer` (default `3.0`) are configurable in your local `config.json`. Lower `K` or narrow the buffer if you want to pay more for top-tier effort.
+- Want one specific model regardless of the cost rule? Pin it per creator with `selection.pinned_models` (see [Pinning a Model](#pinning-a-model-selectionpinned_models)). Example: pinning OpenAI to `GPT-6.2 Astra` (`xhigh`) seats it although the rule prefers `GPT-6.1 Sol` (`max`).
 
 ---
 
@@ -140,12 +141,35 @@ If any participant fails during any stage, the runner finishes cleanly with the 
   - Update assignment matches same-creator proposals to their existing seat first, then compares new creators (descending `SelectionValue`) against replaceable seats (ascending `SelectionValue`).
   - Missing, zero, or cross-index-version data gaps retain the active seat and emit a data-gap notice.
 
+#### Pinning a Model (`selection.pinned_models`)
+
+The cost rule decides by default. A pin overrides it for one creator's seat:
+
+```json
+"selection": {
+  "k_cost_doubling": 5.0,
+  "quality_buffer": 3.0,
+  "pinned_models": {
+    "openai": { "model_release": "GPT-6.2 Astra", "effort": "xhigh" }
+  }
+}
+```
+
+- The key is the creator's `creator_slug` from your `catalog`. `model_release` must equal a catalog entry's `match_model_release`. `effort` is optional.
+- **With `effort`:** exactly that variant is seated. **Without `effort`:** the cost rule still picks the best-value effort level, but only inside the pinned release.
+- **What the pin overrides:** only the cost rule. If the active seat holds a different model, the next update switches to the pinned one even when its economic advantage is `<= 0`. The notification states that the cost rule was overridden.
+- **What still applies:** the Frontier floor (computed on all usable variants, so a pin never shifts it), catalog matching, benchmark data-gap checks, and the mandatory smoke test before activation.
+- **A pin reserves the seat:** a pinned creator's seat is never handed to another creator, and a pinned creator without a seat takes the weakest unpinned seat.
+- **No silent fallback:** if the pinned model is not selectable (missing from the benchmark or the catalog, incomplete data, or below the Frontier floor), the active seat is held and a `hold_pin_unavailable` notice explains why. Another model of that creator is never substituted.
+- **Validation:** an unknown `creator_slug`, an empty `model_release`, an invalid `effort`, an unknown key, or more than 3 pins stops with a clear configuration error.
+- `peer-review status` lists active pins. Remove the entry to hand the seat back to the cost rule.
+
 ### 4. Reproducible Smoke Tests, Atomic Swaps & Notifications (`smoke_test.py`, `lineup_store.py`, `notifier.py`)
 
 - Before any seat changes, the candidate `(model_id, effort)` runs a reproducible smoke test using a frozen context packet to verify model acceptance, constraint adherence, and usable code-review output.
 - Failed smoke tests or scrape/API errors leave `active_lineup.json` untouched.
 - Verified lineups activate atomically (`temp` -> `fsync` -> `os.replace`) while archiving prior revisions under `<state_dir>/history/` for instant 1-command rollback (`peer-review rollback`).
-- Every switch, smoke-test hold, data gap, and newly detected cost-rejected leaderboard peak is formatted with full math and provenance, deduplicated by SHA-256 fingerprint (never spammed twice), saved durably to `<state_dir>/notifications.jsonl` and `notifications.md`, and optionally posted to a configured HTTPS Slack or generic webhook (`PEER_REVIEW_WEBHOOK_URL`).
+- Every switch, smoke-test hold, data gap, unsatisfiable pin, and newly detected cost-rejected leaderboard peak is formatted with full math and provenance, deduplicated by SHA-256 fingerprint (never spammed twice), saved durably to `<state_dir>/notifications.jsonl` and `notifications.md`, and optionally posted to a configured HTTPS Slack or generic webhook (`PEER_REVIEW_WEBHOOK_URL`).
 
 ### 5. Daily Scheduling, Manual Snapshots & Notifications (`deploy/`)
 
@@ -205,6 +229,7 @@ For offline evaluation or when using the official Artificial Analysis API instea
 | Multi-effort same model, Frontier floor, tie-breakers, missing/zero cost, index-version boundary, `<3` creators | Automated unit test (`tests/test_selector.py`, `tests/test_security.py`) | **PASS** (`✓ measured`) |
 | Full 3-stage Peer Review flow, SHA-256 verification, mid-run concurrent lineup freeze, max 1 clarification round, participant failure -> `INCOMPLETE` | Automated integration test with mock invoker (`tests/test_review_flow.py`) | **PASS** (`✓ measured`) |
 | Smoke-test failure preserving active lineup, atomic activation + rollback, rejected-peak & deduplicated notifications | Automated integration test (`tests/test_updater.py`) | **PASS** (`✓ measured`) |
+| `selection.pinned_models`: forced switch despite negative advantage, pin with/without effort, unsatisfiable pin holds the seat, seat reservation, smoke-test gate, config validation | Automated unit + integration test (`tests/test_pinned_models.py`) | **PASS** (`✓ measured`) |
 | Hostile inputs (spaces/quotes in filenames, symlinks, prompt injection text, shell/flag metacharacters, `extra_args` override flags, non-HTTPS endpoints, installer symlink refusal, planted `json.py` isolation, `run_id` traversal, recursive nested run refusal) | Full automated test suite (`tests/test_selector.py`, `tests/test_scraper.py`, `tests/test_review_flow.py`, `tests/test_updater.py`, `tests/test_security.py`) | **24 / 24 PASS** (`✓ measured`) |
 | Live Artificial Analysis Coding Agent Index v2.1 scrape via Firecrawl | **Real external interface** (`artificialanalysis.ai/agents/coding-agents`) | **66 variants extracted** (`✓ measured`) |
 | Live `peer-review-update` initial staffing + live smoke tests across 3 providers | **Real CLI interfaces** (OpenAI Codex, Anthropic Claude Code, Google Antigravity CLI) | **3/3 seats verified & activated atomically** (caught real quota limit on primary Anthropic model via smoke test and verified fallback Frontier model cleanly) (`✓ measured`) |

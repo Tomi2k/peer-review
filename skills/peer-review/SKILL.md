@@ -125,3 +125,7 @@ Run a structured, auditable 3-provider Peer Review backed by the active lineup i
 - Economic advantage: `(Score_new - Score_old) - K * log2(Cost_new / Cost_old)` with
   default `K = 5.0` points per 2x cost doubling.
 - Switch only on strictly positive advantage AND a passed reproducible smoke test.
+- Exception: `selection.pinned_models` in `config.json` pins one creator's seat to a model
+  release (optionally one effort). A pin overrides the cost rule only; the Frontier floor and
+  the smoke test still apply. An unsatisfiable pin holds the active seat and is reported.
+  `peer-review status` lists active pins.
