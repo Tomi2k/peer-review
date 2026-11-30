@@ -7,7 +7,8 @@
     "quality_buffer": 3.0,
     "min_context_window": 128000,
     "required_capabilities": ["coding", "reasoning"],
-    "allow_routers": false
+    "allow_routers": false,
+    "pinned_models": {}
   },
   "source": {
     "url": "https://artificialanalysis.ai/agents/coding-agents",

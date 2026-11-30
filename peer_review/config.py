@@ -408,6 +408,63 @@ def validate_effort(effort: str) -> str:
     return norm
 
 
+MAX_PINNED_MODELS = 3
+_PIN_ALLOWED_KEYS = frozenset({"model_release", "effort"})
+_PIN_RELEASE_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
+
+
+def normalize_pinned_models(config: dict[str, Any]) -> dict[str, dict[str, str | None]]:
+    """Validate `selection.pinned_models` and return {creator_slug: {"model_release", "effort"}}.
+
+    A pin fixes one creator's seat to one model release (optionally one effort level) and
+    overrides the cost rule for that seat. Invalid input raises ValueError so a typo can
+    never silently fall back to the unpinned selection.
+    """
+    raw = (config.get("selection") or {}).get("pinned_models")
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("selection.pinned_models must be an object mapping creator_slug to a pin")
+    if len(raw) > MAX_PINNED_MODELS:
+        raise ValueError(f"selection.pinned_models allows at most {MAX_PINNED_MODELS} pinned creators")
+
+    known_creators = {
+        str(entry.get("creator_slug", "")).strip().lower()
+        for entry in config.get("catalog", [])
+        if isinstance(entry, dict) and entry.get("creator_slug")
+    }
+    pins: dict[str, dict[str, str | None]] = {}
+    for raw_slug, raw_pin in raw.items():
+        slug = str(raw_slug).strip().lower()
+        if not slug or not SAFE_TOKEN_RE.match(slug):
+            raise ValueError(f"selection.pinned_models: invalid creator_slug {raw_slug!r}")
+        if slug in pins:
+            raise ValueError(f"selection.pinned_models: duplicate creator_slug {slug!r}")
+        if slug not in known_creators:
+            raise ValueError(
+                f"selection.pinned_models: unknown creator_slug {slug!r} (no catalog entry uses it)"
+            )
+        if not isinstance(raw_pin, dict):
+            raise ValueError(f"selection.pinned_models.{slug} must be an object with model_release")
+        unknown_keys = sorted(set(raw_pin) - _PIN_ALLOWED_KEYS)
+        if unknown_keys:
+            raise ValueError(f"selection.pinned_models.{slug}: unknown key(s) {unknown_keys}")
+        release = raw_pin.get("model_release")
+        if not isinstance(release, str) or not release.strip() or not _PIN_RELEASE_RE.match(release.strip()):
+            raise ValueError(f"selection.pinned_models.{slug}.model_release must be a non-empty string")
+        raw_effort = raw_pin.get("effort")
+        effort: str | None = None
+        if raw_effort is not None and raw_effort != "":
+            if not isinstance(raw_effort, str):
+                raise ValueError(f"selection.pinned_models.{slug}.effort must be a string")
+            try:
+                effort = validate_effort(raw_effort)
+            except ValueError as exc:
+                raise ValueError(f"selection.pinned_models.{slug}.effort: {exc}") from None
+        pins[slug] = {"model_release": release.strip(), "effort": effort}
+    return pins
+
+
 def validate_run_id(run_id: str) -> str:
     if not isinstance(run_id, str) or not SAFE_RUN_ID_RE.match(run_id) or ".." in run_id:
         raise ValueError(f"Invalid run_id: {run_id!r}")
@@ -505,6 +562,8 @@ def default_config() -> dict[str, Any]:
             "min_context_window": 128000,
             "required_capabilities": ["coding", "reasoning"],
             "allow_routers": False,
+            # {"<creator_slug>": {"model_release": "<release>", "effort": "<optional level>"}}
+            "pinned_models": {},
         },
         "source": {
             "url": DEFAULT_SOURCE_URL,
@@ -594,6 +653,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         raise ValueError("selection.quality_buffer must be a finite number >= 0")
     sel["k_cost_doubling"] = k_val
     sel["quality_buffer"] = buf_val
+    sel["pinned_models"] = normalize_pinned_models(cfg)
     if int(cfg["review"].get("max_clarification_rounds", 1)) > 1:
         cfg["review"]["max_clarification_rounds"] = 1
     return cfg

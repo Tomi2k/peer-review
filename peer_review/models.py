@@ -220,7 +220,8 @@ class Lineup:
 class DecisionRecord:
     """Structured audit record for any model switch, hold, data gap, or rejected peak."""
 
-    kind: str  # "switch" | "rejected_peak" | "hold_data_gap" | "hold_smoke_failed" | "initial"
+    # "switch" | "rejected_peak" | "hold_data_gap" | "hold_smoke_failed" | "hold_pin_unavailable" | "initial"
+    kind: str
     seat_id: str
     creator_name: str
     active_model: str
@@ -241,6 +242,7 @@ class DecisionRecord:
     smoke_test_detail: str = ""
     reason: str = ""
     candidate_creator_name: str = ""
+    pinned: bool = False  # True when selection.pinned_models overrode the cost rule for this decision
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

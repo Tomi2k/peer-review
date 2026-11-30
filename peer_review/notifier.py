@@ -60,6 +60,9 @@ def decision_fingerprint(decision: DecisionRecord) -> str:
         "index_version": decision.index_version,
         "smoke_test_passed": decision.smoke_test_passed,
     }
+    # Added only when set, so fingerprints of all unpinned decisions stay unchanged.
+    if decision.pinned:
+        payload["pinned"] = True
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -97,6 +100,22 @@ def format_decision_message(decision: DecisionRecord, language: str = "en") -> s
             headline = (
                 f"Wechsel auf {decision.seat_id} aktiviert: {cand_creator} "
                 f"{cand_model} ({cand_effort}) ersetzt {creator} {act_model} ({act_effort})."
+            )
+            if decision.pinned:
+                headline += (
+                    " Feste Vorgabe (selection.pinned_models): "
+                    "Die Kostenregel ist für diesen Platz übersteuert."
+                )
+        elif decision.kind == "hold_pin_unavailable":
+            pin_label = f"{cand_model} ({cand_effort})" if cand_effort else cand_model
+            keep = (
+                f"{creator} {act_model} ({act_effort}) bleibt aktiv."
+                if act_model
+                else f"Hersteller {creator} bleibt unbesetzt."
+            )
+            headline = (
+                f"Feste Vorgabe nicht erfüllbar ({decision.seat_id}): {pin_label} ist nicht wählbar. "
+                f"{keep} Es gibt keinen Ersatz durch ein anderes Modell. {reason}"
             )
         elif decision.kind == "hold_smoke_failed":
             if act_model:
@@ -146,6 +165,19 @@ def format_decision_message(decision: DecisionRecord, language: str = "en") -> s
         headline = (
             f"Seat {decision.seat_id} switched: {cand_creator} "
             f"{cand_model} ({cand_effort}) replaces {creator} {act_model} ({act_effort})."
+        )
+        if decision.pinned:
+            headline += " Pinned by user (selection.pinned_models): the cost rule is overridden for this seat."
+    elif decision.kind == "hold_pin_unavailable":
+        pin_label = f"{cand_model} ({cand_effort})" if cand_effort else cand_model
+        keep = (
+            f"{creator} {act_model} ({act_effort}) stays active."
+            if act_model
+            else f"Creator {creator} stays unstaffed."
+        )
+        headline = (
+            f"Pinned model not selectable ({decision.seat_id}): {pin_label}. "
+            f"{keep} No other model is substituted. {reason}"
         )
     elif decision.kind == "hold_smoke_failed":
         if act_model:

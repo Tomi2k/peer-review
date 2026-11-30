@@ -16,6 +16,7 @@ from peer_review.context_packet import MAX_TASK_BYTES, check_not_sensitive_file,
 from peer_review.lineup_store import LineupStore
 from peer_review.models import BenchmarkSnapshot
 from peer_review.review_runner import run_peer_review
+from peer_review.selector import resolve_pinned_models
 from peer_review.updater import run_lineup_update
 
 
@@ -77,6 +78,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
         sc = f"{s.coding_agent_index:.2f}" if s.coding_agent_index is not None else "n/a"
         co = f"${s.cost_per_task_usd:.2f}" if s.cost_per_task_usd is not None else "n/a"
         print(f"  - {s.seat_id}: {s.creator_name} | {s.model_version} ({s.effort}) [{s.backend}:{s.model_id}] | score={sc} cost={co}")
+    for slug, pin in sorted(resolve_pinned_models(cfg).items()):
+        safe_pin = sanitize_single_line(pin.label, max_len=200)
+        print(f"Pinned (cost rule overridden): {sanitize_single_line(slug, max_len=80)} -> {safe_pin}")
     return 0
 
 
