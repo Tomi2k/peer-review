@@ -61,7 +61,7 @@ class SecurityValidationTest(unittest.TestCase):
                 self.assertNotIn("GITHUB_TOKEN", env)
                 self.assertEqual(env.get("PEER_REVIEW_NESTED"), "1")
                 self.assertTrue(env.get("TMPDIR", "").startswith(str(Path(tmp))))
-            # Verify read_regular_file_bounded refuses both file symlinks and symlinked parent dirs (F-01).
+            # Verify read_regular_file_bounded refuses both file symlinks and symlinked parent dirs.
             secret = Path(tmp) / "real.txt"
             secret.write_text("data", encoding="utf-8")
             link = Path(tmp) / "link.txt"
@@ -75,13 +75,13 @@ class SecurityValidationTest(unittest.TestCase):
             dir_link.symlink_to(real_sub)
             with self.assertRaises(ValueError):
                 read_regular_file_bounded(dir_link / "inside.txt", 1024)
-            # Also verify config.json rejects group/world-writable file unconditionally even without command fields (F-04).
+            # Also verify config.json rejects group/world-writable file unconditionally even without command fields.
             cfg_file = Path(tmp) / "open_config.json"
             cfg_file.write_text('{"language": "en"}', encoding="utf-8")
             os.chmod(cfg_file, 0o664)
             with self.assertRaises(ValueError):
                 load_config(cfg_file)
-            # Also verify custom command backend is rejected under review.read_only=True without explicit opt-in (F-03).
+            # Also verify custom command backend is rejected under review.read_only=True without explicit opt-in.
             cmd_cfg = default_config()
             cmd_cfg["state_dir"] = tmp
             cmd_cfg["providers"] = {"custom": {"command": ["echo", "{model_id}"]}}
@@ -95,9 +95,9 @@ class SecurityValidationTest(unittest.TestCase):
                     config=cmd_cfg,
                 )
 
-            # Also verify agy custom settings_path is rejected under review.read_only=True (F-02),
-            # ensure_private_dir rejects symlinked ancestors, load_config refuses symlinked config (F-01),
-            # and build_context_packet refuses .env/private key attachments (F-05).
+            # Also verify agy custom settings_path is rejected under review.read_only=True,
+            # ensure_private_dir rejects symlinked ancestors, load_config refuses symlinked config,
+            # and build_context_packet refuses .env/private key attachments.
             from peer_review.config import ensure_private_dir
             from peer_review.context_packet import build_context_packet
             agy_cfg = default_config()
@@ -126,12 +126,12 @@ class SecurityValidationTest(unittest.TestCase):
             envrc.write_text("export FOO=bar\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 build_context_packet("Review", [], file_paths=[envrc])
-            # Verify resolve_secret rejects CR/LF control chars (F-02).
+            # Verify resolve_secret rejects CR/LF control chars.
             from peer_review.config import resolve_secret
             with mock.patch.dict(os.environ, {"PR_BAD_SECRET": "line1\nX-Injected: 1"}):
                 with self.assertRaises(ValueError):
                     resolve_secret(env_var="PR_BAD_SECRET")
-            # Verify Moderator synthesis prompt omits raw error text from failed_seats (F-02).
+            # Verify Moderator synthesis prompt omits raw error text from failed_seats.
             from peer_review.prompts import build_moderator_synthesis_prompt
             pkt = build_context_packet("Review code", [])
             mp = build_moderator_synthesis_prompt(
@@ -352,6 +352,17 @@ class SecurityValidationTest(unittest.TestCase):
             self.assertEqual(uninst.returncode, 0, uninst.stderr)
             self.assertFalse((Path(fake_home) / ".local/bin/peer-review").exists())
             self.assertFalse((Path(fake_home) / ".local/share/peer-review").exists())
+
+    def test_redact_secrets_linear_time_on_large_blobs(self) -> None:
+        import time
+
+        big_alnum = "A" * 200_000 + " not_a_secret"
+        big_url = "https://" + ("a" * 200_000) + "/no-at-sign"
+        t0 = time.monotonic()
+        self.assertEqual(redact_secrets(big_alnum), big_alnum)
+        self.assertEqual(redact_secrets(big_url), big_url)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5, f"redact_secrets took {elapsed:.2f}s on 200 KiB blob")
 
 
 if __name__ == "__main__":

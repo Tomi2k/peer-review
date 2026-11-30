@@ -38,9 +38,9 @@ SECRET_REDACT_PATTERNS = [
     re.compile(r"(?i)(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}"),
     re.compile(r"https?://hooks\.slack\.com/services/[A-Za-z0-9/_-]+"),
     re.compile(
-        r"""(?i)([A-Za-z0-9_-]*(?:x-api-key|x-goog-api-key|(?:access|secret|private|signing|encryption|api)[_-]?key|token|secret|password))(?:\\?['"])?\s*[:=]\s*(?:\\"[^"\r\n]{6,}\\"|\\'[^'\r\n]{6,}\\'|"[^"\r\n]{6,}"|'[^'\r\n]{6,}'|[^\s"'`,;{}\[\]]{6,})"""
+        r"""(?i)(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,128}(?:x-api-key|x-goog-api-key|(?:access|secret|private|signing|encryption|api)[_-]?key|token|secret|password))(?:\\?['"])?\s*[:=]\s*(?:\\"[^"\r\n]{6,512}\\"|\\'[^'\r\n]{6,512}\\'|"[^"\r\n]{6,512}"|'[^'\r\n]{6,512}'|[^\s"'`,;{}\[\]]{6,512})"""
     ),
-    re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s]+@)"),
+    re.compile(r"(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{0,31}://)([^/?#\s]{1,512}@)"),
     re.compile(r"([?&](?:key|api_key|token|access_token|secret)=)([^&\s]+)", re.I),
 ]
 
