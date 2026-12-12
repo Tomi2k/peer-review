@@ -100,6 +100,10 @@ peer-review run \
   --output-format "Patch + verification commands"
 ```
 
+Every run ends with an [Adversarial Clean-Context Review](#adversarial-clean-context-review-peer_reviewadversarialpy) of the Moderator draft (default: on). Add `--no-adversarial` to skip it. In that review the judge writes a long list of 30 to 50 candidate defects first (default: on); add `--short-list` for the short form without that list.
+
+A run takes 10 to 40 minutes. It starts with a box on stderr that says there is no answer yet, then prints one status line every 5 minutes (see [Progress and "no advance verdict"](#progress-and-no-advance-verdict-peer_reviewprogresspy-stop_gatepy)).
+
 Or invoke directly inside Claude Code, Antigravity CLI, Grok, or Codex as a skill:
 
 ```text
@@ -114,15 +118,118 @@ Or invoke directly inside Claude Code, Antigravity CLI, Grok, or Codex as a skil
 
 Every run builds a canonical JSON `ContextPacket` (`schema_version: "1.0"`) containing the user's exact task, attached files (with per-file SHA-256 digests and a 512 KiB safety cap), constraints, and requested output format. A canonical **SHA-256 checksum** (`packet_sha256`) is calculated and re-verified before every stage. At run start, the active 3-seat lineup is frozen in memory so a concurrent background lineup update never alters an in-flight review.
 
-### 2. Four-Stage Isolated Protocol (`peer_review/review_runner.py`, `prompts.py`)
+### 2. Five-Stage Isolated Protocol (`peer_review/review_runner.py`, `prompts.py`, `adversarial.py`)
 
 1. **Round 1 — Independent Parallel Solutions:** All three providers execute concurrently (`ThreadPoolExecutor`) on the exact same checksummed packet without seeing each other's outputs. Each reports its solution, decisive assumptions, evidence, uncertainties, and (for coding tasks) both a verification plan and which checks were actually executed.
 2. **Round 2a — Mutual Peer Critique:** Each surviving model receives the original packet plus ONLY the *other two* models' Round 1 solutions. It identifies concrete defects, missed requirements, unsupported assumptions, better approaches, and peer contributions worth adopting.
 3. **Round 2b — Evidence-Driven Revision:** Each model receives the critiques targeting its own Round 1 work, revises its solution, and explains what changed versus where it holds its ground.
 4. **Optional Clarification Round (Hard Cap: 1):** The Moderator inspects revised outputs for a material, answer-changing technical contradiction. If found, it triggers at most **one** targeted clarification round with a single concrete question or verifiable test.
-5. **Moderator Synthesis:** Produces an independent final answer ordered as: (1) directly usable result first, (2) key Peer Review corrections, (3) remaining material dissent with practical impact and resolving check, (4) exact model versions, creators, effort levels, packet SHA-256, and `COMPLETE` / `INCOMPLETE` status. Majority vote alone never overrides technical evidence.
+5. **Moderator Synthesis (Draft):** Produces an independent answer ordered as: (1) directly usable result first, (2) key Peer Review corrections, (3) remaining material dissent with practical impact and resolving check, (4) exact model versions, creators, effort levels, packet SHA-256, and `COMPLETE` / `INCOMPLETE` status. Majority vote alone never overrides technical evidence.
+6. **Adversarial Clean-Context Review (default: on):** One **Hostile Judge** from a provider other than the Moderator's attacks the draft in one new model call. It gets only the re-verified frozen packet and the draft, and no debate transcript. It names the strongest opposing position, lists 30 to 50 candidate defects (the long list, default: on), then turns at most 12 of them into findings of the types `weak_claim`, `logic_leap`, `missing_step`, and `unexamined_fence`, each with the quoted passage and a reason. The Moderator revises **once**: each finding is `fixed` or `not_adopted` with a reason. The runner appends a section that lists every finding and what happened to it. The last decision stays with you.
 
 If any participant fails during any stage, the runner finishes cleanly with the remaining models and marks the run **`INCOMPLETE`** in both the final output and archived `run_result.json`.
+
+#### Adversarial Clean-Context Review (`peer_review/adversarial.py`)
+
+**Why this stage exists.** Rounds 2a and 2b are cross-review inside the debate: every reviewer has already solved the task and has read the other solutions. The Moderator draft, the text you actually receive, was not checked by anyone. This stage closes that gap with a reviewer that shares none of the debate's framing.
+
+| Question | Answer |
+|---|---|
+| Who judges? | A seat of the frozen lineup whose vendor differs from the Moderator's (`moderator.provider`, including its `api_style` / `cli_type`). Order: seats that have not failed in this run first, then the higher Coding Agent Index. No extra model has to be configured. |
+| What does the judge see? | The frozen context packet (SHA-256 re-verified before the call) and the Moderator draft, framed as untrusted data. Nothing else: no Round 1 solutions, critiques, revisions, clarifications, or lineup metadata. The judge call is a new model call; the built-in CLI adapters start a new process for it and add no resume or continue option of their own. Without `--cwd` the judge runs in its own new, empty working directory. The exact prompt is archived as `adversarial_judge_prompt.md`. See [Limits of the clean context](#limits-of-this-stage). |
+| What does the judge return? | Strict JSON: `opposing_position`, `candidates[]` (30 to 50 short lines, the long list), and `findings[]` with `candidate_rank`, `type` (`weak_claim` \| `logic_leap` \| `missing_step` \| `unexamined_fence`), `quote`, and `reason`. At most 12 findings. An empty findings list is a valid result. A findings list in which no entry can be read, a repeated JSON key, or a missing, empty, or fully unreadable candidate list is a failed judge attempt. With `--short-list` there is no `candidates[]` and no `candidate_rank`. |
+| What does the Moderator do? | One revision with the debate material, the draft, and the findings. It returns the revised answer and one disposition per finding ID: `fixed` or `not_adopted`, each with a reason. With zero findings there is no revision call and the draft stands. The Moderator never sees the candidate list or a rank. A revision that cannot stand in for the draft is refused and the draft stays the answer: the marker line is missing, sits inside another line, or appears twice; the draft's "Final Answer" part is gone; or the revision writes its own adversarial section. |
+| What do you get? | The revised answer plus the section `## Adversarial Clean-Context Review`: judge model, judge input, the opposing position, and every finding with passage, objection, outcome (`FIXED` / `NOT ADOPTED` / `OPEN`), and the Moderator's note. The runner renders this section from parsed data, so no model can drop or reword a finding. A quoted passage that is not found word for word in the draft is marked. With the long list, every finding shows its candidate rank, and the candidates the judge did not select are listed below the findings (listed only: no evidence, not handled by the Moderator). Model text inside the section is escaped, so it cannot start an HTML tag, an HTML comment, a Markdown link, or an image (a renderer that links bare URLs on its own still does so). Archived in the run directory: the unchallenged draft (`moderator_draft.md`), the section alone (`adversarial_review.md`), the change from draft to revised answer (`adversarial_revision.diff`), and the long-list record (`adversarial_long_list.json`). |
+| What does it cost? | Up to 2 more model calls per run: 1 judge call and 1 Moderator revision (1 more judge call only if the first judge fails). |
+
+**Failures are never silent.** `run_result.json` records `adversarial.status`, and the CLI prints it on stderr.
+
+| `adversarial.status` | Meaning | Run status |
+|---|---|---|
+| `completed` | The judge ran; every finding is `fixed` or `not_adopted` with a reason (or there were none). | unchanged |
+| `judge_failed` | Up to 2 rival seats were tried; each call failed or returned no usable answer (no JSON with an opposing position, findings of which none can be read, a repeated JSON key, or no usable candidate list). The answer is the unchallenged draft. | `INCOMPLETE` |
+| `judge_findings_unreadable` | The judge sent at least one finding that could not be read next to readable ones. The Moderator handled the readable findings only. Findings above the limit of 12 alone do not cause this status; they are a note in the section. | `INCOMPLETE` |
+| `no_rival_judge` | The frozen lineup holds no seat from another provider than the Moderator's. | `INCOMPLETE` |
+| `revision_failed` | The Moderator revision failed, broke the output format, or cannot stand in for the draft. The draft is kept; all findings are listed as `OPEN`. | `INCOMPLETE` |
+| `revision_incomplete` | The Moderator revised but left at least one finding without a reasoned disposition (`OPEN`). This includes `fixed` on an answer that is identical to the draft, and two different statuses for one finding. | `INCOMPLETE` |
+| `skipped_no_draft` | The Moderator produced no draft, so there was nothing to challenge. | `INCOMPLETE` (already) |
+| `skipped_caller_mode` | `moderator.mode = "caller"`: the runner holds no draft. The stub output says that no adversarial review ran. | unchanged |
+| `disabled` | Switched off. No section is added. | unchanged |
+
+A failed judge attempt that a second rival seat replaces still counts as a participant failure, so that run is `INCOMPLETE` as in every other stage.
+
+**Switch.** Default is on. Turn it off per run with `peer-review run --no-adversarial`, or permanently in `config.json`:
+
+```json
+"review": { "adversarial_review": false }
+```
+
+**Long list (default: on).** The judge first writes 30 to 50 candidate defects, one short line each, and then selects at most 12 of them as findings. Each finding names the position of its candidate in that list (`candidate_rank`).
+
+- Opt-out for one run: `peer-review run --short-list`. Opt-out in `config.json`: `"review": { "adversarial_long_list": false }`. `--long-list` is still accepted; it is the default and overrides a `false` in the config. `--short-list` and `--long-list` together are refused.
+- Every run with the long list writes `adversarial_long_list.json` into the run directory, also when the step fails. It holds the candidates, every finding with its rank and outcome, every judge attempt (`attempts`, failed ones included), `run_complete`, and `adversarial_status`.
+- A rank is checked before it is counted. `rank_issue` says why a finding has no usable rank: `missing`, `not_integer`, `out_of_range`, `beyond_cut` (the list is cut after 50 entries), `placeholder` (the rank points at an unreadable entry), or `duplicate` (two findings name the same rank; neither keeps it). The stated value stays in `candidate_rank_raw`.
+- Unreadable candidates keep their position as `(unreadable entry)` and do not count towards the minimum of 30 (`candidates_readable`, `meets_minimum`).
+- "Adopted" means the Moderator answered `fixed`. `open` is counted apart from `not_adopted` (`open_total`, `not_adopted_total`). "Late" means rank 13 or later (`late_from_rank`). When the same candidate text stands at two positions, the late counts use the first one (`earliest_rank`).
+- `valid_for_measurement` is `false` when the numbers of a record must not be counted as they stand; `invalid_reasons` says why (for example `below_minimum`, `candidates_truncated`, `rank_duplicate`, `open_findings`, `adversarial_status:judge_failed`).
+
+What the long-list numbers do **not** show:
+
+- A rank is the position the judge gave a candidate in its own output (a self-report). The runner cannot observe the order in which the judge found its candidates, and it does not check that a finding matches the candidate it points to.
+- "Adopted from rank 13 or later" does not show that the short form would have missed the point. The short form asks for the most severe findings, not for the first twelve ideas.
+- Only literal repeats of a candidate text are detected. Two candidates that say the same thing in different words count as two.
+
+<a id="limits-of-this-stage"></a>**Limits of this stage.**
+
+- The context is clean of the debate transcript, not of every trace of the debate: the draft itself contains "Key Peer Review Corrections" and "Models & Provenance". With `--cwd` the judge uses the directory you chose, like every other stage. The custom `command` backend and your own `extra_args` are outside the runner's control; it cannot check what they keep between calls.
+- `fixed` is the Moderator's own statement. The runner checks only that the revised answer differs from the draft (`answer_changed`, `adversarial_revision.diff`). It does not check that a change answers the finding it is credited to.
+- The draft and the findings reach the next model as framed, untrusted data. That framing lowers the risk that an instruction hidden in an attached file is followed, but it cannot rule it out: a judge that follows such an instruction can return an empty findings list, which is a valid result.
+- The runner's section is appended to the model's answer in one Markdown document. An unclosed code fence in that answer can change how a renderer shows the section. Read the status from `run_result.json` (or stderr) and the section from `adversarial_review.md` when in doubt.
+
+**Fence Rule (Chesterton's Fence).** Do not tear down a fence before you know why it was put up. The three solvers (Round 1 and Round 2b) and the Moderator get one mandatory question for every recommendation to remove, replace, or disable something that already exists: "Why does the old thing exist?" Two answers are allowed: the reason with its source, or the literal words `unknown — verify before removing`. The Hostile Judge reports a draft that skips the question as the fourth finding type, `unexamined_fence`.
+
+**Credit.** The Fence Rule follows a practitioner tip. The clean-context idea is not ours either. It follows the habit "Model A · Builder → New clean chat → Rival Model B · Hostile Judge (weak claim, logic leap, missing step) → Ignore / Your final call", shown on the slide "Habit 2/6" of the YouTube video "SpaceX Engineer Revealed How The Top 1% Uses…" by `@gumirovbrothers`. We know only that one slide; this stage is our own implementation of it.
+
+#### Progress and "no advance verdict" (`peer_review/progress.py`, `stop_gate.py`)
+
+**The problem.** The calling model answers the question itself and starts the Peer Review afterwards. You read an unchecked answer first, and it anchors your judgment. Three layers work against that.
+
+| Layer | What it does | Where it works |
+|---|---|---|
+| 1. Rule | The skill forbids any assessment before the runner printed its result. Allowed: one status line at the start and one short line per progress message. | Every client that loads the skill. A model can ignore a rule. |
+| 2. Tool | `peer-review run` prints a box first ("No answer yet. 3 models are working." plus the expected duration), then one status line every 5 minutes, then "Done. The result follows." All on stderr; stdout carries only the result. | Every client and the plain terminal. |
+| 3. Gate | An experimental, opt-in Claude Code `Stop` hook (not installed by default). While a run started from the same session is active, a closing message longer than a status note (more than 400 characters or 3 lines) blocks the stop once, and the model is told to retract it in one line. | Claude Code only, and only after you register it. |
+
+```text
+┌─ PEER REVIEW ─────────────────────────────────────────┐
+│ No answer yet. 3 models are working.                  │
+│ Expected duration: about 25 minutes                   │
+└───────────────────────────────────────────────────────┘
+05:00 ████░░░░░░░░░░░░░░░░ Stage 1 of 5 · Solve alone · 2 of 3 done · about 20 min left
+10:00 █████████░░░░░░░░░░░ Stage 2 of 5 · Peer critique · 1 of 3 done · about 13 min left
+24:10 ████████████████████ Done. The result follows.
+```
+
+- **Rest time.** An estimate: the median duration of each stage over the newest 20 archived runs with usable timings (`timings.json` in each run directory). A stage in which a call failed is left out, because its duration says nothing about a normal run. Runs archived before stage timings existed contribute their total duration. Without any history the built-in defaults add up to 25 minutes. Early estimates are rough. A stage that runs past its estimate keeps a small rest, and the line says "longer than expected".
+- **Stages.** The plan holds only the stages that can run: no critique and no revision with fewer than two solutions, no adversarial stage when it is switched off. An optional clarification round appears as its own line without a stage number.
+- **Settings.** `review.progress_interval_seconds` (default `300`, minimum `10`; a value above `86400` counts as `86400`), top-level `language` (`en` or `de`) for box and lines, `--no-progress` to silence both. No model output ever passes through these lines.
+- **Never in the way.** The display, the estimate, and the timings file are optional for the result. Unreadable history falls back to the defaults, a stream that is missing or full drops the line, and "Done" is printed only after the result is stored.
+- **Active-run marker.** While a run is active, `<state_dir>/active/run-<pid>-<token>.json` holds the PID, the start time, the expected duration, and the calling Claude Code session ID (`CLAUDE_CODE_SESSION_ID`, when set). It holds no task text. It is removed when the run ends, also after an error, an interrupt, `SIGTERM`, or `SIGHUP`. The run holds a file lock on its marker, so the marker of a killed run is recognised as left behind and is removed by the next start. Known limit: a provider CLI runs in its own process session. When the runner is ended by `SIGTERM` or `SIGHUP`, a model call that is in flight can continue for a while although the marker is gone.
+
+**Claude Code stop gate (experimental, opt-in).** `install.sh` does not install or activate this hook, and nothing else does. To try it, register `peer_review/stop_gate.py` yourself as a `Stop` hook in your Claude Code settings:
+
+```json
+{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "python3 -I ~/.local/share/peer-review/peer_review/stop_gate.py" } ] } ] } }
+```
+
+If you start runs with their own config, add `--state-dir <dir>` (repeatable) or `--config <file>` to the command. Otherwise the hook reads the state directory of the default config and sees no run.
+
+Known limits of the gate:
+
+- A `Stop` hook fires after the message was shown. It cannot take text back and it cannot force a retraction; it asks the model once to mark the text as unverified.
+- It checks at the end of a turn and only while a run is active. A verdict written in the turn before the run starts is never seen.
+- The rule measures length, not content. A short verdict passes, a long message about another topic is blocked once, and while a second run of the same session is active the answer that reports the first result can be blocked too.
+- It never blocks twice in a row, so a turn that another `Stop` hook already blocked ends unchecked. It never blocks on its own errors.
 
 ### 3. Deterministic Frontier + Cost-Benefit Selection (`peer_review/selector.py`)
 
@@ -228,9 +335,12 @@ For offline evaluation or when using the official Artificial Analysis API instea
 | 3 mandatory `K = 5` worked examples (`-7.42`, `+1.39`, `0.00`) | Automated unit test (`tests/test_selector.py`) | **PASS** (`✓ measured`) |
 | Multi-effort same model, Frontier floor, tie-breakers, missing/zero cost, index-version boundary, `<3` creators | Automated unit test (`tests/test_selector.py`, `tests/test_security.py`) | **PASS** (`✓ measured`) |
 | Full 3-stage Peer Review flow, SHA-256 verification, mid-run concurrent lineup freeze, max 1 clarification round, participant failure -> `INCOMPLETE` | Automated integration test with mock invoker (`tests/test_review_flow.py`) | **PASS** (`✓ measured`) |
+| Adversarial clean-context review: judge from a rival provider, judge prompt holds packet + draft and no debate text, one Moderator revision, every finding with a disposition in the final answer, judge failure / fallback / broken revision / open finding -> `INCOMPLETE`, hostile judge output bounded and redacted, both off-switches | Automated integration + unit test with mock invoker (`tests/test_adversarial_review.py`) | **PASS** (`✓ measured`) |
+| Fence Rule in solver and Moderator prompts, fourth finding type `unexamined_fence` with label and disposition; long list as default with both opt-outs, rank checks (duplicate, out of range, beyond the cut, placeholder), repeated candidate text, record written also for failed steps | Automated unit + integration test with mock models (`tests/test_fence_and_long_list.py`, `tests/test_adversarial_review.py`) | **PASS** (`✓ measured`) |
+| Start box, status line (bar, stage, finished calls, rest), stage timings and their medians, ASCII fallback, active-run marker, stop gate decisions (block once, status notes pass, other session / dead run / broken input never block) | Automated unit + integration test (`tests/test_progress.py`, `tests/test_stop_gate.py`) | **PASS** (`✓ measured`) |
 | Smoke-test failure preserving active lineup, atomic activation + rollback, rejected-peak & deduplicated notifications | Automated integration test (`tests/test_updater.py`) | **PASS** (`✓ measured`) |
 | `selection.pinned_models`: forced switch despite negative advantage, pin with/without effort, unsatisfiable pin holds the seat, seat reservation, smoke-test gate, config validation | Automated unit + integration test (`tests/test_pinned_models.py`) | **PASS** (`✓ measured`) |
-| Hostile inputs (spaces/quotes in filenames, symlinks, prompt injection text, shell/flag metacharacters, `extra_args` override flags, non-HTTPS endpoints, installer symlink refusal, planted `json.py` isolation, `run_id` traversal, recursive nested run refusal, ReDoS linear-time redaction) | Full automated test suite (`tests/test_selector.py`, `tests/test_scraper.py`, `tests/test_review_flow.py`, `tests/test_updater.py`, `tests/test_security.py`, `tests/test_pinned_models.py`) | **48 / 48 PASS** (`✓ measured`) |
+| Hostile inputs (spaces/quotes in filenames, symlinks, prompt injection text, shell/flag metacharacters, `extra_args` override flags, non-HTTPS endpoints, installer symlink refusal, planted `json.py` isolation, `run_id` traversal, recursive nested run refusal, ReDoS linear-time redaction) | Full automated test suite (all files in `tests/`, `python3 -m unittest discover -s tests`) | **191 / 191 PASS** (`✓ measured`) |
 | Live Artificial Analysis Coding Agent Index v2.1 scrape via Firecrawl | **Real external interface** (`artificialanalysis.ai/agents/coding-agents`) | **66 variants extracted** (`✓ measured`) |
 | Live `peer-review-update` initial staffing + live smoke tests across 3 providers | **Real CLI interfaces** (OpenAI Codex, Anthropic Claude Code, Google Antigravity CLI) | **3/3 seats verified & activated atomically** (caught real quota limit on primary Anthropic model via smoke test and verified fallback Frontier model cleanly) (`✓ measured`) |
 | Live multi-round `peer-review run` end-to-end | **Real CLI interfaces** (OpenAI `GPT-6.1 Sol max`, Anthropic `Claude Opus 5.5 max`, Google `Gemini 4 Neon xhigh`, Moderator `Claude Opus 5.5 high`) | **Round 1: 3/3 completed; Round 2a/2b + Moderator completed with 2/3** after 1 seat hit the 600 s timeout in Round 2a — surfaced real peer-caught bugs, preserved dissent, and flagged run **`INCOMPLETE`** (exit 3) as designed (`✓ measured`) |
@@ -239,6 +349,8 @@ For offline evaluation or when using the official Artificial Analysis API instea
 
 - **Third-Party Terms of Service:** Before enabling automated daily refreshes, review the [Artificial Analysis Terms of Use](https://artificialanalysis.ai/terms-of-use) (and prefer their official API or manually saved `--snapshot` files if your usage requires commercial/automated licensing). Likewise, verify each model vendor's subscription terms before running unattended scheduled jobs against consumer CLI subscriptions — pay-per-token API keys (`examples/config.api.example.json`) are the standard path for automated pipelines.
 
+- The automated tests of the Adversarial Clean-Context Review use mock models only. They do not cover real-model behavior (JSON discipline of the judge, quality of the findings, added run time). The live end-to-end row above predates this stage. How the appended section looks has not been tested in a real Markdown renderer.
+- The Fence Rule, the progress lines, and the stop gate are verified with mock models only (automated tests and one offline end-to-end CLI run through the `command` backend). The stop gate has not yet run inside a live Claude Code session.
 - Tested on **macOS** with **Python 3.10+** (verified on Python 3.14) and local coding-agent CLIs (`claude`, `codex`, `agy`). Direct HTTP provider API adapters (`anthropic`, `openai`, `google`, `xai`) are unit-tested for validation and error/redirect handling, not exercised against paid direct API billing keys during release testing.
 - Linux `systemd --user` and `cron` templates follow standard user-service conventions and should be verified on your target Linux host before relying on unattended daily updates.
 - High-effort (`max` / `xhigh`) frontier models can exceed 10 minutes per turn on complex prompts; adjust `review.timeout_seconds` in `~/.config/peer-review/config.json` to match your models and latency budget.
