@@ -1,6 +1,7 @@
 """Tests for end-to-end Peer Review execution, checksums, frozen lineup, clarification, and failures."""
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
 import unittest
@@ -71,9 +72,38 @@ class PeerReviewFlowTest(unittest.TestCase):
                         text='{"needs_clarification": true, "dispute_summary": "Edge case on None inputs", "targeted_question": "Should add(None, 1) raise TypeError?"}',
                         backend="mock", provider=provider, model_id=model_id, effort=effort, usage={},
                     )
+                if provider == "moderator" and "Adversarial Revision" in prompt:
+                    marker = next(ln for ln in prompt.splitlines() if ln.startswith("<<<DISPOSITIONS_"))
+                    return ModelResponse(
+                        text=(
+                            "## Final Answer\nFix `return a + b` and raise TypeError on None.\n\n"
+                            "## Models & Provenance\nCOMPLETE.\n"
+                            f"{marker}\n"
+                            '{"dispositions": [{"id": "A1", "status": "fixed", "note": "Added the None check."}]}'
+                        ),
+                        backend="mock", provider=provider, model_id=model_id, effort=effort, usage={},
+                    )
                 if provider == "moderator":
                     return ModelResponse(
                         text="## Final Answer\nFix `return a + b`.\n\n## Key Peer Review Corrections\nCaught sign bug.\n\n## Remaining Material Dissent\nNone.\n\n## Models & Provenance\nCOMPLETE.",
+                        backend="mock", provider=provider, model_id=model_id, effort=effort, usage={},
+                    )
+                if prompt.startswith("You are the Hostile Judge"):
+                    # Clean context: the judge sees the packet and the draft, never the debate.
+                    for leaked in ("Round1 solution by", "Critique by", "Revision by", "Clarification by"):
+                        self.assertNotIn(leaked, prompt)
+                    # Default judge format: the candidate list first, then the findings with their rank.
+                    self.assertIn("STEP 2 — Collect: List between 30 and 50 candidate defects", prompt)
+                    return ModelResponse(
+                        text=json.dumps(
+                            {
+                                "opposing_position": "The draft ignores None inputs.",
+                                "candidates": [f"candidate {n}" for n in range(1, 31)],
+                                "findings": [
+                                    {"candidate_rank": 14, "type": "missing_step", "quote": "Fix `return a + b`.", "reason": "No None handling."}
+                                ],
+                            }
+                        ),
                         backend="mock", provider=provider, model_id=model_id, effort=effort, usage={},
                     )
                 if "Round 1" in prompt:
@@ -110,6 +140,17 @@ class PeerReviewFlowTest(unittest.TestCase):
             self.assertTrue(all("v1" in m for m in participant_calls), participant_calls)
             self.assertEqual(store.load_active().revision, 2)  # type: ignore[union-attr]
             self.assertTrue(Path(res.artifact_dir, "final_answer.md").exists())
+            # Stage 5 ran by default: one rival judge, one Moderator revision, ledger in the answer.
+            self.assertEqual(res.adversarial["status"], "completed")
+            self.assertEqual(res.adversarial["counts"], {"fixed": 1, "not_adopted": 0, "open": 0})
+            self.assertIn("## Adversarial Clean-Context Review", res.final_answer)
+            self.assertIn("raise TypeError on None", res.final_answer)
+            self.assertTrue(Path(res.artifact_dir, "moderator_draft.md").exists())
+            # The long candidate list is the default: its record is archived with the run.
+            record = json.loads(Path(res.artifact_dir, "adversarial_long_list.json").read_text(encoding="utf-8"))
+            self.assertEqual((record["candidate_count"], record["adopted_total"], record["adopted_late"]), (30, 1, 1))
+            self.assertTrue(record["run_complete"])
+            self.assertTrue(record["valid_for_measurement"], record["invalid_reasons"])
 
     def test_participant_failure_marks_run_incomplete(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,6 +165,11 @@ class PeerReviewFlowTest(unittest.TestCase):
                     raise AdapterError("Simulated Google timeout")
                 if provider == "moderator" and "needs_clarification" in prompt:
                     return ModelResponse(text='{"needs_clarification": false, "dispute_summary": "", "targeted_question": ""}', backend="mock", provider=provider, model_id=model_id, effort=effort, usage={})
+                if prompt.startswith("You are the Hostile Judge"):
+                    judge_json = json.dumps(
+                        {"opposing_position": "Two models are not enough.", "candidates": [f"candidate {n}" for n in range(1, 31)], "findings": []}
+                    )
+                    return ModelResponse(text=judge_json, backend="mock", provider=provider, model_id=model_id, effort=effort, usage={})
                 if provider == "moderator":
                     return ModelResponse(text="Final Answer based on 2 surviving models.", backend="mock", provider=provider, model_id=model_id, effort=effort, usage={})
                 return ModelResponse(text=f"Output from {provider}", backend="mock", provider=provider, model_id=model_id, effort=effort, usage={})
@@ -137,6 +183,9 @@ class PeerReviewFlowTest(unittest.TestCase):
             self.assertEqual(len(res.failed_seats), 1)
             self.assertEqual(res.failed_seats[0]["creator"], "Google")
             self.assertIn("INCOMPLETE", res.final_answer)
+            # The draft of an incomplete run is still challenged, by a seat that did not fail.
+            self.assertEqual(res.adversarial["status"], "completed")
+            self.assertEqual(res.adversarial["judge"]["creator"], "Anthropic")
 
 
 if __name__ == "__main__":
