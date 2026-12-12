@@ -589,6 +589,12 @@ def default_config() -> dict[str, Any]:
         "review": {
             "timeout_seconds": 600,
             "max_clarification_rounds": 1,
+            # Hostile Judge from another provider attacks the Moderator draft in a clean context.
+            "adversarial_review": True,
+            # The judge lists 30 to 50 candidates first, then at most 12 findings (false: findings only).
+            "adversarial_long_list": True,
+            # One status line on stderr every N seconds while a run is active (minimum 10).
+            "progress_interval_seconds": 300,
             "read_only": True,
         },
         "moderator": {
@@ -656,4 +662,19 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     sel["pinned_models"] = normalize_pinned_models(cfg)
     if int(cfg["review"].get("max_clarification_rounds", 1)) > 1:
         cfg["review"]["max_clarification_rounds"] = 1
+    if not isinstance(cfg["review"].get("adversarial_review", True), bool):
+        raise ValueError("review.adversarial_review must be true or false")
+    if not isinstance(cfg["review"].get("adversarial_long_list", True), bool):
+        raise ValueError("review.adversarial_long_list must be true or false")
+    interval =cfg["review"].get("progress_interval_seconds", 300)
+    try:
+        interval_is_number = (
+            not isinstance(interval, bool) and isinstance(interval, (int, float)) and math.isfinite(float(interval))
+        )
+    except OverflowError:  # an integer too large for a float
+        interval_is_number = False
+    if not interval_is_number:
+        raise ValueError("review.progress_interval_seconds must be a finite number")
+    if float(interval) < 10:
+        raise ValueError("review.progress_interval_seconds must be >= 10")
     return cfg

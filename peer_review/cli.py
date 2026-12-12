@@ -15,6 +15,16 @@ from peer_review.config import load_config, sanitize_single_line, sanitize_termi
 from peer_review.context_packet import MAX_TASK_BYTES, check_not_sensitive_file, read_regular_file_bounded
 from peer_review.lineup_store import LineupStore
 from peer_review.models import BenchmarkSnapshot
+from peer_review.progress import (
+    ProgressTracker,
+    active_marker_path,
+    load_stage_estimates,
+    progress_interval_seconds,
+    remove_active_marker,
+    remove_marker_on_termination,
+    stream_emitter,
+    write_active_marker,
+)
 from peer_review.review_runner import run_peer_review
 from peer_review.selector import resolve_pinned_models
 from peer_review.updater import run_lineup_update
@@ -36,17 +46,45 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("ERROR: provide --task or --task-file", file=sys.stderr)
         return 2
 
-    res = run_peer_review(
-        task=task,
-        config=cfg,
-        file_paths=args.file or [],
-        constraints=args.constraint or [],
-        output_format=args.output_format or "",
-        extra_context=args.extra_context or "",
-        task_type=args.task_type,
-        cwd=args.cwd,
-        skip_clarification=args.no_clarification,
+    # No answer exists until the run ends: say so first (box), then report every interval (stderr).
+    # The run history is read once; box, status line and marker use the same estimates.
+    estimates = load_stage_estimates(cfg["state_dir"])
+    tracker = ProgressTracker(
+        emit=None if args.no_progress else stream_emitter(sys.stderr),
+        language=str(cfg.get("language") or "en"),
+        interval_seconds=progress_interval_seconds(cfg),
+        estimates=estimates,
     )
+    # The marker lets the optional Claude Code stop gate see that a run is active (no task text).
+    # Its path is fixed before it is written, so that every way out of the run removes it.
+    marker = active_marker_path(cfg["state_dir"])
+    restore_signals = remove_marker_on_termination(marker)
+    try:
+        try:
+            write_active_marker(cfg["state_dir"], sum(estimates.values()), path=marker)
+        except Exception:  # noqa: BLE001 - the marker only feeds the optional stop gate; never fail a run over it
+            pass
+        res = run_peer_review(
+            task=task,
+            config=cfg,
+            file_paths=args.file or [],
+            constraints=args.constraint or [],
+            output_format=args.output_format or "",
+            extra_context=args.extra_context or "",
+            task_type=args.task_type,
+            cwd=args.cwd,
+            skip_clarification=args.no_clarification,
+            skip_adversarial=args.no_adversarial,
+            adversarial_long_list=args.long_list,
+            adversarial_short_list=args.short_list,
+            progress=tracker,
+        )
+    finally:
+        try:
+            tracker.close()
+        finally:
+            remove_active_marker(marker)
+            restore_signals()
     if args.json:
         print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
     else:
@@ -56,10 +94,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(
             f"\n---\nRun ID: {sanitize_single_line(res.run_id, max_len=128)} | Packet SHA-256: {res.packet_sha256} | "
             f"Status: {'COMPLETE' if res.complete else 'INCOMPLETE (' + safe_reason + ')'}\n"
+            f"Adversarial review: {sanitize_single_line(str(res.adversarial.get('status', 'unknown')), max_len=40)}"
+            f"{_long_list_note(res.adversarial)}\n"
             f"Archive: {safe_dir}",
             file=sys.stderr,
         )
     return 0 if res.complete else 3
+
+
+def _long_list_note(adversarial: dict) -> str:
+    """One stderr note on the judge's candidate list. A rank is the judge's own list position."""
+    protocol = adversarial.get("long_list_protocol")
+    if not isinstance(protocol, dict):
+        return ""
+    count = int(protocol.get("candidate_count", 0))
+    if count <= 0:
+        return " | Long list: no candidate list recorded"
+    note = (
+        f" | Long list: {count} candidates, "
+        f"{int(protocol.get('adopted_late', 0))} of {int(protocol.get('adopted_total', 0))} adopted findings "
+        f"from rank {int(protocol.get('first_page_size', 0)) + 1} or later"
+    )
+    if protocol.get("invalid_reasons"):
+        note += " (record flagged: see adversarial_long_list.json)"
+    return note
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -146,6 +204,30 @@ def main(argv: list[str] | None = None) -> int:
         help="Working directory for CLI backends (default: isolated empty 0700 temp dir; NEVER point --cwd at an untrusted repository)",
     )
     p_run.add_argument("--no-clarification", action="store_true", help="Disable optional clarification round")
+    p_run.add_argument(
+        "--no-adversarial",
+        action="store_true",
+        help="Disable the adversarial clean-context review of the Moderator draft (default: on)",
+    )
+    # Long list (default: on): the judge lists 30-50 candidate defects, then selects at most 12 findings.
+    list_mode = p_run.add_mutually_exclusive_group()
+    list_mode.add_argument(
+        "--short-list",
+        action="store_true",
+        help="Adversarial review without the candidate list: the judge reports at most 12 findings directly "
+        "(default: long list of 30-50 candidates first; config key review.adversarial_long_list)",
+    )
+    list_mode.add_argument(
+        "--long-list",
+        action="store_true",
+        help="Use the long candidate list. This is the default; the flag is kept for existing scripts "
+        "and overrides review.adversarial_long_list=false",
+    )
+    p_run.add_argument(
+        "--no-progress",
+        action="store_true",
+        help="Do not print the start box and the periodic status line on stderr",
+    )
     p_run.add_argument("--json", action="store_true", help="Output structured JSON")
     p_run.set_defaults(func=_cmd_run)
 

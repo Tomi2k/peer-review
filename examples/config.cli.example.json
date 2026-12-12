@@ -31,6 +31,9 @@
   "review": {
     "timeout_seconds": 600,
     "max_clarification_rounds": 1,
+    "adversarial_review": true,
+    "adversarial_long_list": true,
+    "progress_interval_seconds": 300,
     "read_only": true
   },
   "moderator": {
