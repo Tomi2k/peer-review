@@ -52,10 +52,34 @@ class SplitTests(unittest.TestCase):
         total = len(messages)
         self.assertGreater(total, 2)
         self.assertIn(f"part 1 of {total}", messages[0])
-        self.assertIn("Reply with exactly: ACK 1", messages[0])
         self.assertIn(f"part {total} of {total}, the last part", messages[-1])
         bodies = [m.split("]\n", 1)[1] for m in messages]
         self.assertEqual("".join(bodies), prompt)
+
+    def test_transport_notes_carry_one_random_code(self):
+        prompt = "".join(f"row {i}\n" for i in range(300))
+        first = _agy_messages(prompt, 800)
+        second = _agy_messages(prompt, 800)
+        code = first[0].split()[2].rstrip(":")
+        self.assertRegex(code, r"^[0-9a-f]{12}$")
+        for message in first:
+            self.assertTrue(message.startswith(f"[Transport note {code}: "))
+        self.assertIn(f"Reply with exactly: ACK {code} 1.", first[0])
+        self.assertNotEqual(first[0].split()[2], second[0].split()[2])
+        fixed = _agy_messages(prompt, 800, token="abc123")
+        self.assertTrue(fixed[-1].startswith("[Transport note abc123: "))
+
+    def test_too_many_parts_are_refused(self):
+        prompt = "x" * (adapters.AGY_MAX_PARTS * 100 + 1)
+        with self.assertRaisesRegex(AdapterError, "parts for agy"):
+            _agy_messages(prompt, 100)
+        self.assertEqual(len(_agy_messages("x" * (adapters.AGY_MAX_PARTS * 100), 100)), adapters.AGY_MAX_PARTS)
+
+    def test_lone_surrogate_does_not_break_the_split(self):
+        prompt = "a\ud800b\n" * 40
+        parts = _split_for_agy(prompt, 64)
+        self.assertEqual("".join(parts), prompt)
+        self.assertEqual(_agy_messages("a\ud800b"), ["a\ud800b"])
 
 
 class ParseTests(unittest.TestCase):
@@ -94,6 +118,20 @@ class ParseTests(unittest.TestCase):
         raw = "\n".join([_delta("ACK 1"), _result("ACK 1"), _result("")])
         with self.assertRaises(AdapterError):
             _parse_agy_stream_json(raw, expected_turns=2)
+
+    def test_parts_acknowledgement_as_last_answer_is_refused(self):
+        for last in ("ACK 2", "ACK 3f9c2ab41d07 2", "  ACK\n"):
+            raw = "\n".join([_result("ACK 1"), _result(last)])
+            with self.assertRaisesRegex(AdapterError, "acknowledgement instead of an answer", msg=last):
+                _parse_agy_stream_json(raw, expected_turns=2)
+        raw = "\n".join([_result("ACK 1"), _result("ACK is the wrong word here.\nThe review follows.")])
+        self.assertTrue(_parse_agy_stream_json(raw, expected_turns=2)[0].startswith("ACK is"))
+
+    def test_one_turn_keeps_the_last_usage_and_all_streamed_text(self):
+        raw = "\n".join([_delta("a"), _result("", usage={"input_tokens": 5}), _delta("b"), _result("", usage={"input_tokens": 7})])
+        text, usage = _parse_agy_stream_json(raw)
+        self.assertEqual(text, "ab")
+        self.assertEqual(usage, {"input_tokens": 7})
 
     def test_parts_missing_turn_is_refused(self):
         with self.assertRaisesRegex(AdapterError, "1 of 2 prompt parts"):
@@ -141,6 +179,7 @@ class EndToEndTests(unittest.TestCase):
         for entry in log:
             self.assertLess(entry["bytes"], 192_000)
         self.assertIn("part 1 of 3", log[0]["head"])
+        self.assertTrue(log[0]["head"].startswith("[Transport note "))
 
     def test_short_prompt_is_sent_as_one_plain_message(self):
         text, log = self._run("Review this.")
