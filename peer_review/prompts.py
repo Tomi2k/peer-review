@@ -7,6 +7,7 @@ from typing import Any
 
 from .config import redact_secrets, sanitize_single_line
 from .context_packet import ContextPacket
+from .summary import SUMMARY_END, SUMMARY_INSTRUCTION, SUMMARY_START
 
 MAX_CLARIFICATION_FIELD_CHARS = 2000
 MAX_ADVERSARIAL_FINDINGS = 12
@@ -270,6 +271,7 @@ def build_moderator_synthesis_prompt(
         f"- {FENCE_RULE}\n"
         f"{status_note}\n\n"
         "REQUIRED OUTPUT STRUCTURE (exact order):\n"
+        f"{SUMMARY_INSTRUCTION}"
         "1. **Final Answer**: Put the directly usable result FIRST.\n"
         "2. **Key Peer Review Corrections**: Concise summary of the material bugs, gaps, or improvements caught by the review.\n"
         "3. **Remaining Material Dissent**: If relevant dissent remains, state the positions, practical impact, "
@@ -412,6 +414,8 @@ def build_adversarial_revision_prompt(
         f"{status_note}\n\n"
         "REQUIRED OUTPUT (exact order):\n"
         "A. The complete revised final answer, self-contained, in the same structure as the draft: "
+        f"0. **Summary** (again between the lines `{SUMMARY_START}` and `{SUMMARY_END}`, at most 10 lines, "
+        "rewritten so that it is true for the revised answer), "
         "1. **Final Answer**, 2. **Key Peer Review Corrections**, 3. **Remaining Material Dissent**, "
         "4. **Models & Provenance**. Do NOT write a section about the adversarial review: the runner "
         "appends that section itself from your dispositions.\n"

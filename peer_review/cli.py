@@ -27,6 +27,7 @@ from peer_review.progress import (
 )
 from peer_review.review_runner import run_peer_review
 from peer_review.selector import resolve_pinned_models
+from peer_review.summary import render_short_result
 from peer_review.updater import run_lineup_update
 
 
@@ -88,7 +89,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
     else:
-        print(sanitize_terminal_text(res.final_answer))
+        # Default: the Moderator's summary and the path of the full answer. `--full` prints all of it;
+        # so does an answer without a usable summary block.
+        summary = getattr(res, "summary", "")
+        if args.full or not isinstance(summary, str) or not summary.strip():
+            print(sanitize_terminal_text(res.final_answer))
+        else:
+            print(sanitize_terminal_text(render_short_result(summary, res.final_answer, res.adversarial, res.artifact_dir)))
         safe_reason = sanitize_single_line(res.incomplete_reason, max_len=300)
         safe_dir = sanitize_single_line(res.artifact_dir, max_len=300)
         print(
@@ -204,6 +211,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Working directory for CLI backends (default: isolated empty 0700 temp dir; NEVER point --cwd at an untrusted repository)",
     )
     p_run.add_argument("--no-clarification", action="store_true", help="Disable optional clarification round")
+    p_run.add_argument(
+        "--full",
+        action="store_true",
+        help="Print the complete final answer (default: the summary and the path of the full answer)",
+    )
     p_run.add_argument(
         "--no-adversarial",
         action="store_true",

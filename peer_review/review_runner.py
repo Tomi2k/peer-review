@@ -64,6 +64,7 @@ from .progress import (
     ProgressTracker,
     write_run_timings,
 )
+from .summary import extract_summary
 from .prompts import (
     build_adversarial_judge_prompt,
     build_adversarial_revision_prompt,
@@ -93,6 +94,8 @@ class RunResult:
     clarifications: dict[str, str] = field(default_factory=dict)
     failed_seats: list[dict[str, str]] = field(default_factory=list)
     final_answer: str = ""
+    # The Moderator's summary block (at most 10 lines), "" when the answer has none.
+    summary: str = ""
     artifact_dir: str = ""
     moderator_draft: str = ""
     adversarial: dict[str, Any] = field(default_factory=dict)
@@ -446,6 +449,7 @@ def run_peer_review(
         adv_revision_output = ""
         adv_revision_diff = ""
         adversarial_section = ""
+        summary = ""
         adversarial = AdversarialReview(
             enabled=run_adversarial,
             status=STATUS_DISABLED,
@@ -684,6 +688,7 @@ def run_peer_review(
                     adv_reasons.append(f"Adversarial review not completed ({adversarial.status})")
 
             final_answer = answer_body
+            summary = extract_summary(answer_body)
             # No second warning when the answer already carries its own run-status line. A loose word
             # ("the fix is incomplete for negative numbers") does not count as such a line.
             if not is_complete and not _states_run_incomplete(answer_body):
@@ -737,6 +742,7 @@ def run_peer_review(
         clarifications=clarifications,
         failed_seats=failed_seats,
         final_answer=final_answer,
+        summary=summary,
         artifact_dir=str(run_dir),
         moderator_draft=moderator_draft,
         adversarial=adversarial.to_dict(),
