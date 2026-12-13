@@ -89,13 +89,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
     else:
-        # Default: the Moderator's summary and the path of the full answer. `--full` prints all of it;
-        # so does an answer without a usable summary block.
-        summary = getattr(res, "summary", "")
-        if args.full or not isinstance(summary, str) or not summary.strip():
-            print(sanitize_terminal_text(res.final_answer))
+        # Default: the short result with the path of the full answer. `--full` prints all of it; so
+        # does a run without a usable summary block or without the archived full answer.
+        short, why_full = "", ""
+        if not args.full:
+            short, why_full = _short_result(res)
+        if short:
+            print(short)
         else:
-            print(sanitize_terminal_text(render_short_result(summary, res.final_answer, res.adversarial, res.artifact_dir)))
+            if why_full:
+                print(f"Short result not available ({why_full}); printing the full answer.", file=sys.stderr)
+            print(sanitize_terminal_text(res.final_answer))
         safe_reason = sanitize_single_line(res.incomplete_reason, max_len=300)
         safe_dir = sanitize_single_line(res.artifact_dir, max_len=300)
         print(
@@ -107,6 +111,29 @@ def _cmd_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     return 0 if res.complete else 3
+
+
+def _short_result(res) -> tuple[str, str]:
+    """The short result, or "" with the reason why the caller must print the full answer."""
+    summary = getattr(res, "summary", "")
+    if not isinstance(summary, str) or not summary.strip():
+        return "", "the answer has no usable summary block"
+    artifact_dir = res.artifact_dir if isinstance(res.artifact_dir, str) else ""
+    if not artifact_dir or not os.path.isfile(os.path.join(artifact_dir, "final_answer.md")):
+        return "", "the archived full answer was not found"
+    try:
+        text = render_short_result(
+            summary,
+            res.final_answer,
+            res.adversarial if isinstance(res.adversarial, dict) else {},
+            artifact_dir,
+            complete=bool(res.complete),
+            incomplete_reason=str(res.incomplete_reason or ""),
+            lineup=getattr(res, "frozen_lineup", None),
+        )
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        return "", f"the short view failed: {sanitize_single_line(str(exc), max_len=200)}"
+    return sanitize_terminal_text(text), ""
 
 
 def _long_list_note(adversarial: dict) -> str:
@@ -214,7 +241,11 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument(
         "--full",
         action="store_true",
-        help="Print the complete final answer (default: the summary and the path of the full answer)",
+        help=(
+            "Print the complete final answer. Default: the short result (run status, the Moderator's "
+            "summary, findings that are open or were not adopted, path of the full answer). "
+            "Ignored with --json."
+        ),
     )
     p_run.add_argument(
         "--no-adversarial",
@@ -240,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not print the start box and the periodic status line on stderr",
     )
-    p_run.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_run.add_argument("--json", action="store_true", help="Output the whole run record as JSON (includes `summary`)")
     p_run.set_defaults(func=_cmd_run)
 
     p_status = sub.add_parser("status", help="Show the active 3-provider lineup")

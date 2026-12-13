@@ -7,7 +7,7 @@ from typing import Any
 
 from .config import redact_secrets, sanitize_single_line
 from .context_packet import ContextPacket
-from .summary import SUMMARY_END, SUMMARY_INSTRUCTION, SUMMARY_START
+from .summary import SUMMARY_END, SUMMARY_INSTRUCTION, SUMMARY_RULES, SUMMARY_START
 
 MAX_CLARIFICATION_FIELD_CHARS = 2000
 MAX_ADVERSARIAL_FINDINGS = 12
@@ -414,8 +414,9 @@ def build_adversarial_revision_prompt(
         f"{status_note}\n\n"
         "REQUIRED OUTPUT (exact order):\n"
         "A. The complete revised final answer, self-contained, in the same structure as the draft: "
-        f"0. **Summary** (again between the lines `{SUMMARY_START}` and `{SUMMARY_END}`, at most 10 lines, "
-        "rewritten so that it is true for the revised answer), "
+        f"0. **Summary** (again between the lines `{SUMMARY_START}` and `{SUMMARY_END}`, each marker alone "
+        f"on its line; {SUMMARY_RULES}; rewritten so that it is true for the revised answer, never copied "
+        "unchanged from the draft when the answer below it changed), "
         "1. **Final Answer**, 2. **Key Peer Review Corrections**, 3. **Remaining Material Dissent**, "
         "4. **Models & Provenance**. Do NOT write a section about the adversarial review: the runner "
         "appends that section itself from your dispositions.\n"

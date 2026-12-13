@@ -8,70 +8,166 @@ from .config import sanitize_single_line, sanitize_terminal_text
 SUMMARY_START = "<!-- peer-review:summary -->"
 SUMMARY_END = "<!-- /peer-review:summary -->"
 MAX_SUMMARY_CHARS = 4000
+# The Moderator is asked for at most 10 lines. A block a little above that is still used; a longer
+# one is not a summary any more, and the CLI prints the full answer instead.
+MAX_SUMMARY_LINES = 15
 # The block opens the answer. Text before it (a title line) stays short; a marker that shows up
 # later in the answer is a quotation, not the summary.
 MAX_CHARS_BEFORE_SUMMARY = 600
 MAX_LISTED_FINDING_CHARS = 400
+MAX_LISTED_QUOTE_CHARS = 120
+MAX_PATH_CHARS = 4096
+FENCE_MARKS = ("```", "~~~")
+
+# Every line of the Moderator's summary is printed behind this prefix. Lines without it come from
+# the runner, so model text cannot pass for a status line.
+SUMMARY_PREFIX = "> "
+SUMMARY_HEADER = "Summary (written by the Moderator, not checked by the runner):"
+
+# The same rules in the synthesis prompt and in the revision prompt.
+SUMMARY_RULES = (
+    "at most 10 lines: the verdict in one sentence, then the most important points, then one line "
+    "`Dissent: ...` (or `Dissent: none`), then the next step for the user; no tables. Many readers see "
+    "only these lines: they must be true on their own, and they must name the run status when the run "
+    "is INCOMPLETE"
+)
 
 SUMMARY_INSTRUCTION = (
-    f"0. **Summary**: Write the line `{SUMMARY_START}` first, then at most 10 lines (the verdict in one "
-    "sentence, then the most important points and the next step for the user; no tables), then the line "
-    f"`{SUMMARY_END}`. Many readers see only these lines: they must be true on their own, and they must "
-    "name the run status when the run is INCOMPLETE.\n"
+    f"0. **Summary**: Write the line `{SUMMARY_START}` first, then {SUMMARY_RULES}. "
+    f"Then write the line `{SUMMARY_END}`. Each marker stands alone on its line.\n"
 )
+
+ADVERSARIAL_COMPLETED = "completed"
+ADVERSARIAL_REVISION_FAILED = "revision_failed"
 
 
 def extract_summary(answer: str) -> str:
-    """The text between the two summary markers at the start of a Moderator answer, or "" when unusable."""
-    start = answer.find(SUMMARY_START)
-    if start < 0 or len(answer[:start].strip()) > MAX_CHARS_BEFORE_SUMMARY:
-        return ""
-    end = answer.find(SUMMARY_END, start + len(SUMMARY_START))
-    if end < 0:
-        return ""
-    body = answer[start + len(SUMMARY_START) : end].strip()
-    if not body or len(body) > MAX_SUMMARY_CHARS:
-        return ""
-    return sanitize_terminal_text(body)
+    """The lines between the two marker lines at the start of a Moderator answer, or "" when unusable.
 
-
-def render_short_result(summary: str, final_answer: str, adversarial: dict[str, Any], artifact_dir: str) -> str:
-    """The default CLI output: warnings, summary, findings that still need the user, path of the full answer.
-
-    Findings that the Moderator fixed are counted, not listed; a finding that is open or was not
-    adopted is listed, because the user decides on it.
+    A marker counts only when it stands alone on its line. A marker inside a sentence is a quotation.
     """
-    lines: list[str] = []
-    for line in final_answer.splitlines()[:8]:
-        if line.startswith("> **WARNING"):
-            lines += [line, ""]
-    lines += [summary.strip(), ""]
-    if adversarial.get("enabled"):
-        counts = adversarial.get("counts") or {}
-        judge = adversarial.get("judge") or {}
-        status = sanitize_single_line(str(adversarial.get("status", "unknown")), max_len=40)
+    lines = answer.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == SUMMARY_START), -1)
+    if start < 0:
+        return ""
+    before = [line.strip() for line in lines[:start] if line.strip()]
+    if len("\n".join(before)) > MAX_CHARS_BEFORE_SUMMARY:
+        return ""
+    if any(line.startswith(FENCE_MARKS) for line in before):
+        return ""  # the marker stands in a code example
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == SUMMARY_END), -1)
+    if end < 0 or any(line.strip() == SUMMARY_START for line in lines[start + 1 : end]):
+        return ""
+    raw = "\n".join(lines[start + 1 : end])
+    if len(raw) > MAX_SUMMARY_CHARS:
+        return ""
+    body = sanitize_terminal_text(raw).strip()
+    if not body or len(body.splitlines()) > MAX_SUMMARY_LINES:
+        return ""
+    return body
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _one_line(value: Any, max_len: int) -> str:
+    return sanitize_single_line(str(value or ""), max_len=max_len)
+
+
+def _adversarial_head(adversarial: dict[str, Any], findings: list[dict[str, Any]]) -> str:
+    """One runner line on the adversarial review. It never reads like "no defects" when no judge ran."""
+    if not adversarial.get("enabled"):
+        return "Adversarial review: OFF. No judge challenged this answer."
+    status = _one_line(adversarial.get("status") or "unknown", 40)
+    judge = adversarial.get("judge")
+    judge_name = _one_line(judge.get("model_version"), 80) if isinstance(judge, dict) else ""
+    if status == ADVERSARIAL_COMPLETED:
         head = f"Adversarial review: {status}"
-        if judge.get("model_version"):
-            head += f" · judge {sanitize_single_line(str(judge['model_version']), max_len=80)}"
+    else:
+        head = f"Adversarial review: NOT COMPLETED ({status})"
+    if judge_name:
+        head += f" · judge {judge_name}"
+    if status == ADVERSARIAL_COMPLETED or findings:
+        raw_counts = adversarial.get("counts")
+        counts = raw_counts if isinstance(raw_counts, dict) else {}
         head += (
-            f" · fixed {int(counts.get('fixed', 0))} · not adopted {int(counts.get('not_adopted', 0))}"
-            f" · open {int(counts.get('open', 0))}"
+            f" · fixed {_count(counts.get('fixed'))} · not adopted {_count(counts.get('not_adopted'))}"
+            f" · open {_count(counts.get('open'))}"
         )
+    return head
+
+
+def _finding_line(finding: dict[str, Any]) -> str:
+    disposition = str(finding.get("disposition") or "").strip().lower() or "open"
+    label = _one_line(disposition.upper().replace("_", " "), 20)
+    kind = _one_line(str(finding.get("type") or "").replace("_", " "), 30)
+    item = f"- {_one_line(finding.get('finding_id') or '?', 12)} [{label}{' · ' + kind if kind else ''}]"
+    quote = _one_line(finding.get("quote"), MAX_LISTED_QUOTE_CHARS)
+    if quote:
+        item += f' on "{quote}":'
+    reason = _one_line(finding.get("reason"), MAX_LISTED_FINDING_CHARS)
+    if reason:
+        item += f" {reason}"
+    note = _one_line(finding.get("note"), MAX_LISTED_FINDING_CHARS)
+    if note:
+        item += f" — Moderator: {note}"
+    return item
+
+
+def render_short_result(
+    summary: str,
+    final_answer: str,
+    adversarial: dict[str, Any],
+    artifact_dir: str,
+    *,
+    complete: bool,
+    incomplete_reason: str,
+    lineup: list[dict[str, Any]] | None = None,
+) -> str:
+    """The default CLI output: run status, summary, findings that still need the user, path of the full answer.
+
+    Every status line comes from the run record, not from the answer text. Findings that the
+    Moderator fixed are counted, not listed; a finding that is open or was not adopted is listed,
+    because the user decides on it. Text that is cut ends in "...".
+    """
+    raw_findings = adversarial.get("findings")
+    findings = [f for f in raw_findings if isinstance(f, dict)] if isinstance(raw_findings, list) else []
+    enabled = bool(adversarial.get("enabled"))
+    status = str(adversarial.get("status") or "")
+    lines: list[str] = []
+
+    if not complete:
+        lines.append(f"Run status: INCOMPLETE ({_one_line(incomplete_reason, 300) or 'no reason recorded'})")
+    head = _adversarial_head(adversarial, findings)
+    head_first = not enabled or status != ADVERSARIAL_COMPLETED
+    if head_first:
         lines.append(head)
-        for finding in adversarial.get("findings") or []:
-            disposition = str(finding.get("disposition", ""))
-            if disposition == "fixed":
-                continue
-            reason = sanitize_single_line(str(finding.get("reason", "")), max_len=MAX_LISTED_FINDING_CHARS)
-            note = sanitize_single_line(str(finding.get("note", "")), max_len=MAX_LISTED_FINDING_CHARS)
-            label = sanitize_single_line(disposition.upper().replace("_", " ") or "OPEN", max_len=20)
-            item = f"- {sanitize_single_line(str(finding.get('finding_id', '?')), max_len=12)} [{label}] {reason}"
-            if note:
-                item += f" — Moderator: {note}"
-            lines.append(item)
+    if enabled and status == ADVERSARIAL_REVISION_FAILED:
+        lines.append("The summary below was written before the findings. It does not answer them.")
+    if lines:
         lines.append("")
-    full_path = sanitize_single_line(artifact_dir.rstrip("/") + "/final_answer.md", max_len=400)
-    lines.append(
-        f"Full answer ({len(final_answer.splitlines())} lines, every finding with its outcome): {full_path}"
-    )
+
+    lines.append(SUMMARY_HEADER)
+    lines += [(SUMMARY_PREFIX + line).rstrip() for line in sanitize_terminal_text(summary).strip().splitlines()]
+    lines.append("")
+
+    if not head_first:
+        lines.append(head)
+    listed = [f for f in findings if str(f.get("disposition") or "").strip().lower() != "fixed"]
+    lines += [_finding_line(f) for f in listed]
+    position = _one_line(adversarial.get("opposing_position"), MAX_LISTED_FINDING_CHARS) if enabled else ""
+    if position:
+        lines.append(f"Strongest opposing position (judge): {position}")
+    models = [
+        _one_line(seat.get("model_version") or seat.get("model_id"), 80)
+        for seat in (lineup if isinstance(lineup, list) else [])
+        if isinstance(seat, dict)
+    ]
+    models = [m for m in models if m]
+    if models:
+        lines.append("Models: " + " · ".join(models))
+    full_path = _one_line(str(artifact_dir or "").rstrip("/") + "/final_answer.md", MAX_PATH_CHARS)
+    scope = ", every finding with its outcome" if findings else ""
+    lines.append(f"Full answer ({len(final_answer.splitlines())} lines{scope}): {full_path}")
     return "\n".join(lines)

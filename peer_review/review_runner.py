@@ -94,7 +94,7 @@ class RunResult:
     clarifications: dict[str, str] = field(default_factory=dict)
     failed_seats: list[dict[str, str]] = field(default_factory=list)
     final_answer: str = ""
-    # The Moderator's summary block (at most 10 lines), "" when the answer has none.
+    # The Moderator's summary block (asked for: at most 10 lines), "" when the answer has no usable one.
     summary: str = ""
     artifact_dir: str = ""
     moderator_draft: str = ""
