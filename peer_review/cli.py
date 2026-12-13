@@ -27,7 +27,7 @@ from peer_review.progress import (
 )
 from peer_review.review_runner import run_peer_review
 from peer_review.selector import resolve_pinned_models
-from peer_review.summary import render_short_result
+from peer_review.summary import MAX_PATH_CHARS, render_short_result
 from peer_review.updater import run_lineup_update
 
 
@@ -121,6 +121,11 @@ def _short_result(res) -> tuple[str, str]:
     artifact_dir = res.artifact_dir if isinstance(res.artifact_dir, str) else ""
     if not artifact_dir or not os.path.isfile(os.path.join(artifact_dir, "final_answer.md")):
         return "", "the archived full answer was not found"
+    # The short view prints the path on one cleaned line. A path that the cleaning would change
+    # (double spaces, a backtick, control characters) would point the reader at another file.
+    printed = artifact_dir.rstrip("/") + "/final_answer.md"
+    if sanitize_single_line(printed, max_len=MAX_PATH_CHARS) != printed:
+        return "", "the archive path cannot be printed unchanged"
     try:
         text = render_short_result(
             summary,
