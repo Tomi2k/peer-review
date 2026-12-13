@@ -619,6 +619,31 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+MAX_PROVIDER_TIMEOUT_SECONDS = 3600
+
+
+def validate_timeouts(config: dict[str, Any]) -> None:
+    """Refuse time limits that are not whole seconds. Raises ValueError.
+
+    `review.timeout_seconds` is the limit of one model call for every provider (at least 1).
+    `providers.<name>.timeout_seconds` is optional and gives one provider its own limit (1 to 3600).
+    """
+    default = (config.get("review") or {}).get("timeout_seconds", 600)
+    if isinstance(default, bool) or not isinstance(default, int) or default < 1:
+        raise ValueError("review.timeout_seconds must be a whole number of seconds, at least 1")
+    providers = config.get("providers") or {}
+    if not isinstance(providers, dict):
+        return
+    for name, provider_cfg in providers.items():
+        if not isinstance(provider_cfg, dict) or provider_cfg.get("timeout_seconds") is None:
+            continue
+        raw = provider_cfg["timeout_seconds"]
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_PROVIDER_TIMEOUT_SECONDS:
+            raise ValueError(
+                f"providers.{name}.timeout_seconds must be a whole number from 1 to {MAX_PROVIDER_TIMEOUT_SECONDS}"
+            )
+
+
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load configuration file via dir_fd + O_NOFOLLOW with ownership and permission checks."""
     env_path = os.environ.get("PEER_REVIEW_CONFIG")
@@ -662,6 +687,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     sel["pinned_models"] = normalize_pinned_models(cfg)
     if int(cfg["review"].get("max_clarification_rounds", 1)) > 1:
         cfg["review"]["max_clarification_rounds"] = 1
+    validate_timeouts(cfg)
     if not isinstance(cfg["review"].get("adversarial_review", True), bool):
         raise ValueError("review.adversarial_review must be true or false")
     if not isinstance(cfg["review"].get("adversarial_long_list", True), bool):
