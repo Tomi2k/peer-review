@@ -801,6 +801,29 @@ def _call_custom_command(
     return ModelResponse(text=text, backend="command", provider=provider, model_id=model_id, effort=effort, usage={})
 
 
+MAX_PROVIDER_TIMEOUT_SECONDS = 3600
+
+
+def _effective_timeout(
+    explicit: int | None, provider: str, provider_cfg: dict[str, Any], config: dict[str, Any]
+) -> int:
+    """Time limit of one model call in seconds.
+
+    An explicit argument wins (the smoke test sets one). Otherwise `providers.<name>.timeout_seconds`
+    applies to that provider alone, and `review.timeout_seconds` is the default for every provider.
+    """
+    if explicit:
+        return int(explicit)
+    raw = provider_cfg.get("timeout_seconds")
+    if raw is not None:
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_PROVIDER_TIMEOUT_SECONDS:
+            raise AdapterError(
+                f"providers.{provider}.timeout_seconds must be a whole number from 1 to {MAX_PROVIDER_TIMEOUT_SECONDS}"
+            )
+        return raw
+    return int(config.get("review", {}).get("timeout_seconds", 600))
+
+
 def invoke_model(
     *,
     provider: str,
@@ -815,8 +838,8 @@ def invoke_model(
     """Dispatch a single model invocation with strict input validation."""
     clean_model = validate_model_id(model_id)
     clean_effort = validate_effort(effort)
-    timeout = int(timeout_seconds or config.get("review", {}).get("timeout_seconds", 600))
     provider_cfg = dict(config.get("providers", {}).get(provider, {}))
+    timeout = _effective_timeout(timeout_seconds, provider, provider_cfg, config)
     norm_backend = str(backend).strip().lower()
 
     if norm_backend == "cli":
