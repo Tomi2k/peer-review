@@ -34,6 +34,9 @@ from .config import (
 )
 
 MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024  # 4 MiB cap on CLI output files
+# Hooks from the user's settings do not run in a review seat. A Stop hook can make the model answer
+# a second time, and the seat then returns the answer twice.
+CLAUDE_READONLY_SETTINGS_JSON = json.dumps({"disableAllHooks": True})
 AGY_READONLY_SETTINGS_JSON = json.dumps(
     {
         "toolPermission": "request-review",
@@ -670,7 +673,7 @@ def _call_cli_adapter(
                 "text",
             ]
             if read_only:
-                cmd.extend(["--strict-mcp-config", "--tools", ""])
+                cmd.extend(["--strict-mcp-config", "--tools", "", "--settings", CLAUDE_READONLY_SETTINGS_JSON])
             if effort not in ("none", "default"):
                 cmd.extend(["--effort", effort])
             text = _run_cli(cmd, stdin_text=prompt, timeout_seconds=timeout_seconds, cwd=effective_cwd, env=cli_env)
