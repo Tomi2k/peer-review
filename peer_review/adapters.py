@@ -34,7 +34,8 @@ from .config import (
 )
 
 MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024  # 4 MiB cap on CLI output files
-# Hooks from the user's settings do not run in a read-only review seat. A Stop hook can make the
+# Hooks from the user's settings and plugins do not run in a read-only review seat (hooks from
+# managed settings are outside this setting). A Stop hook can make the
 # model answer a second time, and the seat then returns the answer twice. With
 # `review.read_only=false` the hooks stay on: tools are available there, and the setting would also
 # switch off the user's own guard hooks.
