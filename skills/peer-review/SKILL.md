@@ -159,24 +159,33 @@ back, and a short verdict passes it. So this rule is yours to keep, with or with
    - Runs Round 1 (independent), Round 2a (mutual critique), Round 2b (revision),
      optional 1 Clarification Round, Moderator Synthesis (draft), and the Adversarial
      Clean-Context Review with one Moderator revision.
+   - Asks the Moderator for a summary block at the top of the answer and prints that
+     short result on stdout (step 4).
    - Appends the section `## Adversarial Clean-Context Review` to the final answer and
      prints `Adversarial review: <status>` on stderr. The same section is archived alone
      as `adversarial_review.md`; the status that counts is the one in `run_result.json`.
    - Archives the full provenance bundle under `~/.local/state/peer-review/runs/<run_id>/`.
 
 4. **Present the result to the user in this exact order:**
-   1. **Direct usable answer first.**
-   2. **Key Peer Review corrections** (concise summary of what changed because of review).
-   3. **Remaining material dissent** (positions, practical impact, and the exact check
-      or info that resolves it — or `None`).
-   4. **Provenance line**: the 3 exact model versions, creators, effort levels, context
-      packet SHA-256, and run status (`COMPLETE` or `INCOMPLETE`).
-   5. **Adversarial review**: the judge model, the strongest opposing position, and
-      EVERY finding with its outcome (`FIXED`, `NOT ADOPTED` with the Moderator's reason,
-      or `OPEN`). Copy this from the runner's section; do not shorten it to a count and
-      do not decide an `OPEN` or `NOT ADOPTED` finding for the user. End by stating that
-      the final call is the user's. If the status is not `completed`, say so in plain
-      words before the answer (for example: "the draft was not challenged").
+   By default the runner prints a short result on stdout: the Moderator's summary (at
+   most 10 lines), the adversarial status with counts, every finding that is `OPEN` or
+   `NOT ADOPTED`, and the path of the full answer (`final_answer.md` in the run archive).
+   `--full` prints the complete answer instead; an answer without a summary block is
+   always printed in full.
+   1. **Summary**: the runner's summary lines, unchanged.
+   2. **Provenance line**: run status (`COMPLETE` or `INCOMPLETE`), run ID, and context
+      packet SHA-256 from the runner's last lines on stderr. If the run is `INCOMPLETE`,
+      say so in plain words before the summary.
+   3. **Adversarial review**: the status, the judge model, and the counts. Show EVERY
+      finding that is `OPEN` or `NOT ADOPTED` with the Moderator's reason, and do not
+      decide such a finding for the user. End by stating that the final call is the
+      user's. If the status is not `completed`, say so in plain words before the summary
+      (for example: "the draft was not challenged").
+   4. **Path of the full answer.** The full answer holds the directly usable result, the
+      key corrections, remaining dissent, the three model versions, and every finding
+      with its outcome. Read that file before you act on a detail (apply a patch, quote
+      a finding, answer a follow-up question); never fill a gap from memory. Show its
+      parts when the user asks for them.
       A candidate rank is the judge's own list position (a self-report), not an observed
       order of discovery. Never present "adopted from rank 13 or later" as proof that
       the short form would have missed the point. Candidates the judge did not select
