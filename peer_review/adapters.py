@@ -459,12 +459,64 @@ def _run_cli(
     return text
 
 
-def _parse_agy_stream_json(raw_stdout: str) -> tuple[str, dict[str, Any]]:
-    """Extract final response text and usage from `agy --output-format stream-json` NDJSON."""
-    result_text = ""
+# The Antigravity CLI keeps only about the first 192,000 bytes of one user message and drops the rest
+# without an error (measured with agy 1.5.30; the model then answers on a cut-off prompt). A longer
+# prompt therefore travels as several messages of one conversation, each below this size.
+AGY_MAX_MESSAGE_BYTES = 150_000
+
+
+def _split_for_agy(prompt: str, limit: int = AGY_MAX_MESSAGE_BYTES) -> list[str]:
+    """Split a prompt into parts of at most `limit` UTF-8 bytes; the parts joined give the prompt back.
+
+    A part ends after a line break when one lies in its second half, otherwise at a character boundary.
+    """
+    if limit < 8:
+        raise ValueError("limit must be at least 8 bytes")
+    data = prompt.encode("utf-8")
+    parts: list[str] = []
+    while len(data) > limit:
+        cut = data.rfind(b"\n", limit // 2, limit) + 1
+        if cut <= 0:
+            cut = limit
+            while cut > 0 and (data[cut] & 0xC0) == 0x80:  # never cut inside a multi-byte character
+                cut -= 1
+        parts.append(data[:cut].decode("utf-8"))
+        data = data[cut:]
+    parts.append(data.decode("utf-8"))
+    return parts
+
+
+def _agy_messages(prompt: str, limit: int = AGY_MAX_MESSAGE_BYTES) -> list[str]:
+    """The user messages that carry one prompt to agy: one message, or numbered parts for a long prompt."""
+    parts = _split_for_agy(prompt, limit)
+    if len(parts) == 1:
+        return [prompt]
+    total = len(parts)
+    messages: list[str] = []
+    for index, part in enumerate(parts, start=1):
+        if index < total:
+            note = (
+                f"[Transport note: part {index} of {total} of ONE message. More parts follow. "
+                f"Do not start the task yet. Reply with exactly: ACK {index}]\n"
+            )
+        else:
+            note = (
+                f"[Transport note: part {index} of {total}, the last part. Parts 1 to {total}, joined in order "
+                "without these notes, are ONE message. Now carry out the task stated at the start of part 1.]\n"
+            )
+        messages.append(note + part)
+    return messages
+
+
+def _parse_agy_stream_json(raw_stdout: str, expected_turns: int = 1) -> tuple[str, dict[str, Any]]:
+    """Extract the final response text and usage from `agy --output-format stream-json` NDJSON.
+
+    agy runs one turn per input message. With `expected_turns` above 1 (a prompt sent in parts) the
+    answer is the response of the last turn; a missing or failed turn means the model did not get the
+    whole prompt, and the call is refused. Usage numbers are summed over the turns.
+    """
+    turns: list[dict[str, Any]] = []
     deltas: list[str] = []
-    usage: dict[str, Any] = {}
-    last_error = ""
     for line in raw_stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -482,16 +534,49 @@ def _parse_agy_stream_json(raw_stdout: str) -> tuple[str, dict[str, Any]]:
             finished_reason = str(res.get("finished_reason") or "").lower()
             if finished_reason == "print_timeout":
                 raise AdapterError("agy stream-json hit print_timeout (partial response rejected)")
+            error = ""
             if res.get("status") == "ERROR" or res.get("error"):
-                last_error = redact_secrets(str(res.get("error") or res.get("status")))
-            if isinstance(res.get("response"), str) and res["response"].strip():
-                result_text = res["response"].strip()
-            if isinstance(res.get("usage"), dict):
-                usage = res["usage"]
-    if last_error and not result_text:
-        raise AdapterError(f"agy stream-json error: {last_error}")
-    if not result_text and deltas:
-        result_text = "".join(deltas).strip()
+                error = redact_secrets(str(res.get("error") or res.get("status")))
+            response = res["response"].strip() if isinstance(res.get("response"), str) else ""
+            turns.append(
+                {
+                    "response": response,
+                    "streamed": "".join(deltas).strip(),
+                    "error": error,
+                    "usage": res["usage"] if isinstance(res.get("usage"), dict) else {},
+                }
+            )
+            deltas = []
+    if expected_turns > 1:
+        if len(turns) != expected_turns:
+            raise AdapterError(
+                f"agy stream-json answered {len(turns)} of {expected_turns} prompt parts (incomplete prompt rejected)"
+            )
+        for index, turn in enumerate(turns[:-1], start=1):
+            if turn["error"]:
+                raise AdapterError(f"agy stream-json error in prompt part {index} of {expected_turns}: {turn['error']}")
+    usage: dict[str, Any] = {}
+    for turn in turns:
+        for key, value in turn["usage"].items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(usage.get(key, 0), (int, float)):
+                usage[key] = usage.get(key, 0) + value
+            else:
+                usage[key] = value
+    if expected_turns > 1:
+        # Only the last turn carries the answer; the earlier turns are the acknowledgements.
+        last = turns[-1]
+        if last["error"] and not last["response"]:
+            raise AdapterError(f"agy stream-json error: {last['error']}")
+        result_text = last["response"] or last["streamed"]
+    else:
+        # One message: the last non-empty response, else everything the model streamed.
+        result_text = next((turn["response"] for turn in reversed(turns) if turn["response"]), "")
+        last_error = next((turn["error"] for turn in reversed(turns) if turn["error"]), "")
+        if last_error and not result_text:
+            raise AdapterError(f"agy stream-json error: {last_error}")
+        if not result_text:
+            streamed = [turn["streamed"] for turn in turns] + ["".join(deltas).strip()]
+            result_text = "".join(streamed).strip()
     if not result_text:
         raise AdapterError("agy stream-json returned empty response")
     return result_text, usage
@@ -633,15 +718,17 @@ def _call_cli_adapter(
                 cmd.extend(["--settings", AGY_READONLY_SETTINGS_JSON])
             elif settings_path:
                 cmd.extend(["--settings", _validate_settings_file(settings_path)])
-            ndjson_in = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+            # agy cuts a long user message without an error, so a long prompt is sent in parts.
+            messages = _agy_messages(prompt)
+            ndjson_in = "".join(json.dumps({"event": "user", "message": {"content": m}}) + "\n" for m in messages)
             raw_out = _run_cli(
                 cmd,
                 stdin_text=ndjson_in,
-                timeout_seconds=timeout_seconds + 30,
+                timeout_seconds=timeout_seconds + 30 + 60 * (len(messages) - 1),
                 cwd=effective_cwd,
                 env=cli_env,
             )
-            text, usage = _parse_agy_stream_json(raw_out)
+            text, usage = _parse_agy_stream_json(raw_out, expected_turns=len(messages))
             return ModelResponse(text=text, backend="cli", provider=provider, model_id=model_id, effort=effort, usage=usage)
 
         if cli_type in ("xai", "grok", "grok-build"):
