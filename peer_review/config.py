@@ -155,13 +155,21 @@ def normalize_cost(raw_cost: Any) -> float | None:
     return val
 
 
+BLANK_RUN_RE = re.compile(r"[\s\u2800\u3164\u115f\u1160\uffa0]{2,}|[\u2800\u3164\u115f\u1160\uffa0]")
+
+
 def sanitize_terminal_text(text: str) -> str:
-    """Strip ANSI/OSC escapes, C0/C1 controls (keeping \\n and \\t), and Unicode BiDi overrides."""
+    """Strip ANSI/OSC escapes, C0/C1 controls (keeping \\n and \\t), BiDi overrides, zero-width marks and lone surrogates."""
     s = str(text or "")
     s = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", s)
     s = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", s)
     s = re.sub(r"\x1b[@-Z\\-_]", "", s)
-    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", s)
+    s = re.sub(r"[\u2028\u2029]", "\n", s)  # Unicode line ends become real ones
+    s = re.sub(
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\ud800-\udfff]",
+        "",
+        s,
+    )
     return s
 
 
@@ -171,8 +179,13 @@ def sanitize_single_line(text: str, max_len: int = 200) -> str:
     s = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", " ", s)
     s = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", " ", s)
     s = re.sub(r"\x1b[@-Z\\-_]", " ", s)
-    s = re.sub(r"[\r\n\t\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069`]+", " ", s)
-    cleaned = re.sub(r"\s{2,}", " ", s).strip()
+    s = re.sub(
+        r"[\r\n\t\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff\ud800-\udfff`]+",
+        " ",
+        s,
+    )
+    # Blank-looking characters count as spaces: a long run of them could push text to the next row.
+    cleaned = re.sub(BLANK_RUN_RE, " ", s).strip()
     if len(cleaned) > max_len:
         cleaned = cleaned[: max_len - 3] + "..."
     return cleaned
